@@ -8,6 +8,7 @@ save_file = Path(__file__).with_name("data.json")
 with open(save_file, encoding="utf-8") as file:
     data = json.load(file)
 
+photos = data.setdefault("photos", {})
 users = data["users"]
 cars = data["cars"]
 offers = data["offers"]
@@ -32,6 +33,37 @@ def owner(user_id):
     raise ValueError
 
 
+choices = {
+    "gearbox": ["Механика", "Автомат", "Вариатор", "Робот", "Редуктор"],
+    "drive": ["Передний", "Задний", "Полный"],
+    "engine": ["Бензин", "Дизель", "Гибрид", "Электро", "Газ"],
+    "body": ["Седан", "Хэтчбек", "Лифтбек", "Универсал", "Кроссовер",
+             "Внедорожник", "Купе", "Минивэн", "Пикап", "Другое"]
+}
+
+
+def read_specs(form):
+    specs = {}
+    for key in choices:
+        if form[key] not in choices[key]:
+            raise ValueError
+        specs[key] = form[key]
+
+    power = int(form["power"])
+    if not 1 <= power <= 5000:
+        raise ValueError
+    specs["power"] = power
+
+    if specs["engine"] == "Электро":
+        specs["volume"] = 0
+    else:
+        volume = float(form["volume"].replace(",", "."))
+        if not 0 < volume <= 20:
+            raise ValueError
+        specs["volume"] = volume
+    return specs
+
+
 def add_car(form):
     user_id = len(users) + 1
     region = form["region"]
@@ -52,6 +84,7 @@ def add_car(form):
     user = {"id": user_id, "name": name, "region": region}
     car = {"id": len(cars) + 1, "owner_id": user_id, "brand": brand, "model": model,
            "year": year, "probeg_km": km, "price_car": price}
+    car.update(read_specs(form))
     users.append(user)
     cars.append(car)
     return user_id
@@ -113,9 +146,30 @@ def answer(form):
     return receiver
 
 
+def image_type(image):
+    if image.startswith(b"\xff\xd8\xff") and image.endswith(b"\xff\xd9"):
+        return "image/jpeg"
+    if image.startswith(b"\x89PNG\r\n\x1a\n") and image.endswith(b"IEND\xaeB\x60\x82"):
+        return "image/png"
+    if image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError
+
+
 def submit(path, form):
     if path == "/add":
         user_id = add_car(form)
+        if form.get("photo"):
+            photos[str(user_id)] = {"image": form["photo"].hex()}
+    elif path == "/photo":
+        user_id = int(form["user"])
+        car_of(user_id)
+        photos[str(user_id)] = {"image": form["photo"].hex()}
+    elif path == "/specs":
+        user_id = int(form["user"])
+        car = car_of(user_id)
+        car.update(read_specs(form))
+        car.pop("example", None)
     elif path == "/wishes":
         user_id = int(form["user"])
         owner(user_id)
@@ -297,11 +351,65 @@ def parts_page(user, form):
     return html
 
 
+def specs_form(car):
+    labels = {"gearbox": "Коробка передач", "drive": "Привод",
+              "engine": "Тип двигателя", "body": "Кузов"}
+    html = "<div>"
+    for key in choices:
+        html += f'<label>{labels[key]}<select name="{key}" required>'
+        html += '<option value="">Выберите</option>'
+        for value in choices[key]:
+            selected = "selected" if car.get(key) == value else ""
+            html += f'<option {selected}>{value}</option>'
+        html += "</select></label>"
+
+    return html + f"""
+      <label>Объём мотора, л
+        <input name="volume" inputmode="decimal" placeholder="Например, 1,6" value="{car.get('volume', '')}">
+      </label>
+      <label>Мощность, л. с.
+        <input name="power" type="number" min="1" max="5000" value="{car.get('power', '')}" required>
+      </label>
+    </div><p>Для электромобиля объём можно оставить пустым.</p>"""
+
+
+def specs_info(car):
+    if "engine" not in car:
+        return ""
+    engine = car["engine"]
+    if car["volume"]:
+        engine += " " + str(car["volume"]).replace(".", ",") + " л"
+    html = f"""<dl>
+      <dt>Кузов</dt><dd>{car['body']}</dd>
+      <dt>Двигатель</dt><dd>{engine}</dd>
+      <dt>Мощность</dt><dd>{car['power']} л. с.</dd>
+      <dt>Коробка передач</dt><dd>{car['gearbox']}</dd>
+      <dt>Привод</dt><dd>{car['drive']}</dd>
+    </dl>"""
+    if car.get("example"):
+        html += "<small>Пример комплектации</small><br>"
+    return html
+
+
+def car_photo(user_id):
+    photo = photos.get(str(user_id))
+    if not photo:
+        return ""
+    link = f"/image/{user_id}"
+    html = f'<figure><a href="{link}" target="_blank"><img src="{link}" alt="Фото автомобиля"></a>'
+    if "source" in photo:
+        html += f"""<figcaption>Пример модели · {photo['author']} ·
+        <a href="{photo['source']}" target="_blank">Wikimedia Commons</a> ·
+        <a href="{photo['url']}" target="_blank">{photo['license']}</a></figcaption>"""
+    return html + "</figure>"
+
+
 def description(user_id, me):
     car = car_of(user_id)
     km = f"{car['probeg_km']:,}".replace(",", " ")
     return f"""<h2>{car['brand']} {car['model']}</h2>
-    <p>{car['year']} г. · {km} км</p><strong>{money(car['price_car'])}</strong>
+    {car_photo(user_id)}
+    <p>{car['year']} г. · {km} км</p>{specs_info(car)}<strong>{money(car['price_car'])}</strong>
     <a class="service" href="/service/{user_id}?me={me}">Автосервисы на карте</a>"""
 
 
@@ -432,6 +540,24 @@ def profile(me):
     <section>
       <small>{user['name']} · {user['region']}</small>
       {description(me, me)}
+      <details>
+        <summary>Загрузить или заменить фото</summary>
+        <form action="/photo" method="post" enctype="multipart/form-data">
+          <input type="hidden" name="user" value="{me}">
+          <label>JPEG, PNG или WebP до 5 МБ
+            <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required>
+          </label>
+          <button>Сохранить фото</button>
+        </form>
+      </details>
+      <details>
+        <summary>Изменить характеристики</summary>
+        <form action="/specs" method="post">
+          <input type="hidden" name="user" value="{me}">
+          {specs_form(car_of(me))}
+          <button>Сохранить характеристики</button>
+        </form>
+      </details>
     </section>
     <a href="/new/{me}">Добавить автомобиль нового участника</a>
     <h3>Предложения об обмене</h3>"""
@@ -464,7 +590,7 @@ def new_car_form():
     options = ""
     for region in regions:
         options += f"<option>{region}</option>"
-    html = new_form
+    html = new_form.replace("SPECS", specs_form({}))
     html = html.replace("REGIONS", options)
     return html.replace("YEAR", str(date.today().year))
 
@@ -523,16 +649,41 @@ def decode_value(value):
     return result.decode("utf-8")
 
 
+def read_upload(body):
+    boundary = body.split(b"\r\n", 1)[0]
+    form = {}
+    for part in body.split(boundary)[1:-1]:
+        headers, value = part.split(b"\r\n\r\n", 1)
+        name = headers.split(b'name="')[1].split(b'"')[0].decode()
+        value = value[:-2]
+        if name == "photo":
+            if value:
+                if len(value) > 5 * 1024 * 1024:
+                    raise ValueError
+                image_type(value)
+                form[name] = value
+        else:
+            form[name] = value.decode().strip()
+    return form
+
+
 def read_request(client):
     with client.makefile("rb") as request:
         method, path, version = request.readline(8192).decode().split()
         size = 0
+        upload = False
         for line in request:
             if line == b"\r\n":
                 break
+            if line.lower().startswith(b"content-type: multipart/form-data"):
+                upload = True
             if line.lower().startswith(b"content-length:"):
                 size = int(line.split(b":")[1])
 
+        if upload and path in ("/add", "/photo"):
+            if not 0 < size <= 5 * 1024 * 1024 + 16000:
+                raise ValueError
+            return method, path, read_upload(request.read(size))
         if not 0 <= size <= 10000:
             raise ValueError
         fields = request.read(size).decode()
@@ -545,6 +696,8 @@ def read_request(client):
         for field in fields.split("&"):
             key, value = field.split("=", 1)
             form[key] = decode_value(value).strip()
+    if path == "/photo" or "photo" in form:
+        raise ValueError
     return method, path, form
 
 
@@ -559,7 +712,14 @@ def respond(client, status, html, extra=""):
 
 def handle(client):
     method, path, form = read_request(client)
-    if method == "GET":
+    if method == "GET" and path.startswith("/image/"):
+        photo = photos[path.split("/")[2]]
+        image = bytes.fromhex(photo["image"])
+        headers = f"HTTP/1.1 200 OK\r\nContent-Type: {image_type(image)}\r\n"
+        headers += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+        headers += f"Content-Length: {len(image)}\r\nConnection: close\r\n\r\n"
+        client.sendall(headers.encode() + image)
+    elif method == "GET":
         respond(client, "200 OK", page(path, form))
     elif method == "POST":
         address = submit(path, form)
@@ -573,9 +733,12 @@ def handle(client):
 new_form = """<h1>Добавить автомобиль</h1>
 <p>Создайте участника для демонстрации обмена.</p>
 <article>
-  <form method="post" action="/add">
+  <form method="post" action="/add" enctype="multipart/form-data">
+    <label>Фото автомобиля (JPEG, PNG или WebP до 5 МБ)
+      <input type="file" name="photo" accept="image/jpeg,image/png,image/webp">
+    </label>
     <div>
-      <label>Ваше имя<input name="name" maxlength="40" placeholder="Леонид" required></label>
+      <label>Ваше имя<input name="name" maxlength="40" placeholder="Иван" required></label>
       <label>Регион<select name="region">REGIONS</select></label>
       <label>Марка<input name="brand" maxlength="40" placeholder="Ford" required></label>
       <label>Модель<input name="model" maxlength="40" placeholder="Focus" required></label>
@@ -583,6 +746,8 @@ new_form = """<h1>Добавить автомобиль</h1>
       <label>Пробег, км<input name="km" type="number" min="0" max="9999999" required></label>
       <label>Цена, ₽<input name="price" type="number" min="1" max="999999999" required></label>
     </div>
+    <h3>Характеристики</h3>
+    SPECS
     <button>Показать варианты обмена</button>
   </form>
 </article>
@@ -619,6 +784,6 @@ if __name__ == "__main__":
                     handle(client)
                 except (ValueError, KeyError, IndexError):
                     respond(client, "400 Bad Request",
-                            'Проверьте данные. <a href="/">На главную</a>')
+                            'Проверьте данные. Для фото подходят JPEG, PNG и WebP до 5 МБ. <a href="/">На главную</a>')
                 except OSError:
                     continue
